@@ -15,10 +15,9 @@ import pandas as pd
 from test_tool import TestTool
 from pathlib import Path
 
-
-
 from trojanlisttonets import build_net_truth_csv
 from trojan_detection import run_unsupervised_detection
+
 
 # === [Section 02] === #
 # Python Functions    
