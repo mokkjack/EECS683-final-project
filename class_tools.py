@@ -1,7 +1,5 @@
-#class_tools.py
-
 # === [Section 01] === #
-# Python Library    
+# Python Library
 # ==================== #
 
 import re
@@ -11,15 +9,15 @@ import pandas as pd
 from pathlib import Path
 from time import sleep
 
+
 # === [Section 02] === #
-# Python Classes    
+# Python Classes
 # ==================== #
 
-# Feature Extractor Class
 class FeatureExtractor:
-    def __init__(self, netListPath):
+    def __init__(self, netListPath, top_module=None):
         self.filepath = netListPath
-        self.top_module = None
+        self.top_module = top_module
         self.seq_observ_penalty = 1
 
         self.graph = nx.DiGraph()
@@ -42,9 +40,9 @@ class FeatureExtractor:
         self._compute_distances()
 
     def _extract_top_module_body(self, text):
-        """Returns the body of the target top-level module (default: last module in file)."""
+        """Returns the body of the target top-level module."""
         modules = re.findall(
-            r'\bmodule\s+(\w+)\s*(?:\([^;]*\))?\s*;(.*?)\bendmodule\b',
+            r"\bmodule\s+(\w+)\s*(?:\([^;]*\))?\s*;(.*?)\bendmodule\b",
             text,
             flags=re.DOTALL | re.IGNORECASE,
         )
@@ -52,19 +50,22 @@ class FeatureExtractor:
             return text
 
         if self.top_module:
-            for mod_name, _, mod_body in modules:
+            for mod_name, mod_body in modules:
                 if mod_name == self.top_module:
                     return mod_body
+
+        top_match = next((body for name, body in modules if name.lower() == "top"), None)
+        if top_match is not None:
+            return top_match
+
         return max(modules, key=lambda m: m[1].count(";"))[1]
 
     def _expand_net_names(self, raw_name: str, width_map: dict[str, tuple[int, int]]) -> list[str]:
         name = raw_name.strip()
         if not name or re.fullmatch(r"(?:1'b0|1'b1|0|1)", name):
             return [name] if name else []
-        # If already bit-indexed like n13[0], keep as-is
         if re.fullmatch(r"\w+\[\d+\]", name):
             return [name]
-        # If vector declaration like wire [2:0] n13 -> expand n13[2]..n13[0]
         if name in width_map:
             msb, lsb = width_map[name]
             step = -1 if msb >= lsb else 1
@@ -78,7 +79,6 @@ class FeatureExtractor:
         names = [tok.strip() for tok in cleaned.split(",") if tok.strip()]
         return width, names
 
-    
     def _parsenetlist(self):
         with open(self.filepath, "r", encoding="utf-8") as f:
             content = f.read()
@@ -87,8 +87,8 @@ class FeatureExtractor:
         content = re.sub(r"/\*.*?\*/", "", content, flags=re.DOTALL)
         top_body = self._extract_top_module_body(content)
 
-        print("File:", self.filepath, "| Exists:", Path(self.filepath).exists(), "| Chars:", len(content))
-        print("Top body preview:", repr(top_body[:200]))
+        #print("File:", self.filepath, "| Exists:", Path(self.filepath).exists(), "| Chars:", len(content))
+        #print("Top body preview:", repr(top_body[:200]))
 
         normalized_body = re.sub(r"\s+", " ", top_body)
         statements = [s.strip() for s in normalized_body.split(";") if s.strip()]
@@ -135,25 +135,23 @@ class FeatureExtractor:
                     args = [a.strip() for a in match.group(3).split(",") if a.strip()]
                     raw_gates.append((gatetype, args))
 
-        # Register expanded nets
         for n, w in declared_inputs:
             if re.fullmatch(r"(?:ck|clk|clock)", n, re.IGNORECASE):
                 self.clock_nets.add(n)
             else:
-                expanded = self._expand_net_names(n, {n: w} if w else {})
+                expanded = self._expand_net_names(n, vec_bounds)
                 self.primary_inputs.update(expanded)
                 self.nets.update(expanded)
 
         for n, w in declared_outputs:
-            expanded = self._expand_net_names(n, {n: w} if w else {})
+            expanded = self._expand_net_names(n, vec_bounds)
             self.primary_outputs.update(expanded)
             self.nets.update(expanded)
 
         for n, w in declared_wires:
-            expanded = self._expand_net_names(n, {n: w} if w else {})
+            expanded = self._expand_net_names(n, vec_bounds)
             self.nets.update(expanded)
 
-        # Register gates (supporting both positional and named-port DFFs)
         for gatetype, args in raw_gates:
             if gatetype == "dff":
                 if any(a.startswith(".") for a in args):
@@ -168,24 +166,31 @@ class FeatureExtractor:
                     if ck and re.fullmatch(r"(?:ck|clk|clock)", ck, re.IGNORECASE):
                         self.clock_nets.add(ck)
                     if q and d:
-                        self.gates.append(("dff", q, [d]))
-                        self.nets.update([q, d])
-                        self.flipflops.add(q)
+                        q_nets = self._expand_net_names(q, vec_bounds)
+                        d_nets = self._expand_net_names(d, vec_bounds)
+                        for qn, dn in zip(q_nets, d_nets):
+                            self.gates.append(("dff", qn, [dn]))
+                            self.nets.update([qn, dn])
+                            self.flipflops.add(qn)
                 elif len(args) == 3:
                     ck, q, d = args[0], args[1], args[2]
                     if re.fullmatch(r"(?:ck|clk|clock)", ck, re.IGNORECASE):
                         self.clock_nets.add(ck)
-                    self.gates.append(("dff", q, [d]))
-                    self.nets.update([q, d])
-                    self.flipflops.add(q)
+                    q_nets = self._expand_net_names(q, vec_bounds)
+                    d_nets = self._expand_net_names(d, vec_bounds)
+                    for qn, dn in zip(q_nets, d_nets):
+                        self.gates.append(("dff", qn, [dn]))
+                        self.nets.update([qn, dn])
+                        self.flipflops.add(qn)
             elif len(args) >= 2:
-                out_net = args[0]
-                in_nets = args[1:]
-                self.gates.append((gatetype, out_net, in_nets))
-                self.nets.add(out_net)
-                self.nets.update(in_nets)
-
-
+                out_nets = self._expand_net_names(args[0], vec_bounds)
+                in_nets = []
+                for arg in args[1:]:
+                    in_nets.extend(self._expand_net_names(arg, vec_bounds))
+                for out_net in out_nets:
+                    self.gates.append((gatetype, out_net, in_nets))
+                    self.nets.add(out_net)
+                    self.nets.update(in_nets)
 
     def _build_graph(self):
         for net in self.nets:
@@ -212,34 +217,37 @@ class FeatureExtractor:
                 self.CC0[net] = inf
                 self.CC1[net] = inf
             self.CO[net] = inf
-        # Forward controllability pass
+
         changed = True
         while changed:
             changed = False
             for gtype, out_net, in_nets in self.gates:
-                if gtype == 'dff':
+                if gtype == "dff":
                     c0_new, c1_new = 1, 1
-                elif gtype in ('not', 'buf'):
+                elif gtype in ("not", "buf"):
                     src = in_nets[0]
-                    c0_new = (self.CC1[src] + 1) if gtype == 'not' else (self.CC0[src] + 1)
-                    c1_new = (self.CC0[src] + 1) if gtype == 'not' else (self.CC1[src] + 1)
-                elif gtype == 'and':
+                    c0_new = (self.CC1[src] + 1) if gtype == "not" else (self.CC0[src] + 1)
+                    c1_new = (self.CC0[src] + 1) if gtype == "not" else (self.CC1[src] + 1)
+                elif gtype == "and":
                     c0_new = min(self.CC0[n] for n in in_nets) + 1
                     c1_new = sum(self.CC1[n] for n in in_nets) + 1
-                elif gtype == 'nand':
+                elif gtype == "nand":
                     c0_new = sum(self.CC1[n] for n in in_nets) + 1
                     c1_new = min(self.CC0[n] for n in in_nets) + 1
-                elif gtype == 'or':
+                elif gtype == "or":
                     c0_new = sum(self.CC0[n] for n in in_nets) + 1
                     c1_new = min(self.CC1[n] for n in in_nets) + 1
-                elif gtype == 'nor':
+                elif gtype == "nor":
                     c0_new = min(self.CC1[n] for n in in_nets) + 1
                     c1_new = sum(self.CC0[n] for n in in_nets) + 1
-                elif gtype in ('xor', 'xnor') and len(in_nets) >= 2:
+                elif gtype in ("xor", "xnor") and len(in_nets) >= 2:
                     c0_acc, c1_acc = self.CC0[in_nets[0]], self.CC1[in_nets[0]]
                     for n in in_nets[1:]:
-                        c0_acc, c1_acc = (min(c0_acc + self.CC0[n], c1_acc + self.CC1[n]), min(c0_acc + self.CC1[n], c1_acc + self.CC0[n]),)
-                    if gtype == 'xor':
+                        c0_acc, c1_acc = (
+                            min(c0_acc + self.CC0[n], c1_acc + self.CC1[n]),
+                            min(c0_acc + self.CC1[n], c1_acc + self.CC0[n]),
+                        )
+                    if gtype == "xor":
                         c0_new, c1_new = c0_acc + 1, c1_acc + 1
                     else:
                         c0_new, c1_new = c1_acc + 1, c0_acc + 1
@@ -251,7 +259,6 @@ class FeatureExtractor:
                     self.CC1[out_net] = min(self.CC1[out_net], c1_new)
                     changed = True
 
-        # Backward observability pass (propagates across combinational gates and DFFs)
         for po in self.primary_outputs:
             self.CO[po] = 0
 
@@ -263,7 +270,7 @@ class FeatureExtractor:
                 if out_co == inf:
                     continue
 
-                if gtype == 'dff':
+                if gtype == "dff":
                     d_net = in_nets[0]
                     co_new = out_co + self.seq_observ_penalty
                     if co_new < self.CO[d_net]:
@@ -273,11 +280,11 @@ class FeatureExtractor:
 
                 for i, in_net in enumerate(in_nets):
                     other_nets = [n for j, n in enumerate(in_nets) if j != i]
-                    if gtype in ('and', 'nand'):
+                    if gtype in ("and", "nand"):
                         side_cost = sum(self.CC1[n] for n in other_nets)
-                    elif gtype in ('or', 'nor'):
+                    elif gtype in ("or", "nor"):
                         side_cost = sum(self.CC0[n] for n in other_nets)
-                    elif gtype in ('xor', 'xnor'):
+                    elif gtype in ("xor", "xnor"):
                         side_cost = sum(min(self.CC0[n], self.CC1[n]) for n in other_nets)
                     else:
                         side_cost = 0
@@ -292,18 +299,17 @@ class FeatureExtractor:
         sinks = self.primary_outputs
 
         for net in self.nets:
-            min_pi_dist = float('inf')
+            min_pi_dist = float("inf")
             for src in sources:
-                if nx.has_path(self.graph, src, net):
+                if src in self.graph and net in self.graph and nx.has_path(self.graph, src, net):
                     min_pi_dist = min(min_pi_dist, nx.shortest_path_length(self.graph, src, net))
-            self.depth_from_primary_input[net] = min_pi_dist if min_pi_dist != float('inf') else 0
+            self.depth_from_primary_input[net] = min_pi_dist if min_pi_dist != float("inf") else -1
 
-            min_po_dist = float('inf')
+            min_po_dist = float("inf")
             for snk in sinks:
-                if nx.has_path(self.graph, net, snk):
+                if net in self.graph and snk in self.graph and nx.has_path(self.graph, net, snk):
                     min_po_dist = min(min_po_dist, nx.shortest_path_length(self.graph, net, snk))
-            self.dist_to_primary_output[net] = min_po_dist if min_po_dist != float('inf') else 0
-
+            self.dist_to_primary_output[net] = min_po_dist if min_po_dist != float("inf") else -1
 
     def extract_features(self):
         """Extracts 12 features (plus PI/PO flags) per net into a pandas DataFrame."""
@@ -325,87 +331,26 @@ class FeatureExtractor:
 
             dist_pi = logic_depth
             dist_po = self.dist_to_primary_output[net]
-            rarity_score = math.log2(cc0 + cc1 + 1) * math.log2(co + 1) #checks how rare a signal is in general
-            coar = (co + 1.0) / (cc0 + cc1 + 1.0) #Controllability-to-Observability Asymmetry Ratio the imabalance between how hard a circuit net is to control versus how hard it is to observe
-            fanout_todepth = (fan_out + 1.0) / (logic_depth + 1.0) #a ratio between how many outputs a gate has compared to how deep it is, trojan circuits tend to have a lower val since trojans tend to be a more sequential and have little fanout increasing logic depth and keeping fanout small pulling down the gate.
+            depth_denom = max(logic_depth, 0) + 1.0
+            rarity_score = math.log2(cc0 + cc1 + 1) * math.log2(co + 1)
+            coar = (co + 1.0) / (cc0 + cc1 + 1.0)
+            fanout_todepth = (fan_out + 1.0) / depth_denom
 
             records.append({
-                'net_name': net,
-                'fan_in': fan_in,
-                'fan_out': fan_out,
-                'logic_depth': logic_depth,
-                'scoap_cc0': cc0,
-                'scoap_cc1': cc1,
-                'scoap_co': co,
-                'dist_to_pi': dist_pi,
-                'dist_to_po': dist_po,
-                'rarity_score': round(rarity_score, 4),
-                'coar_asymmetry': round(coar, 4),
-                'fanout_to_depth_ratio': round(fanout_todepth, 4),
-
-                'is_pi': 1 if net in self.primary_inputs else 0,
-                'is_po': 1 if net in self.primary_outputs else 0,
+                "net_name": net,
+                "fan_in": fan_in,
+                "fan_out": fan_out,
+                "logic_depth": logic_depth,
+                "scoap_cc0": cc0,
+                "scoap_cc1": cc1,
+                "scoap_co": co,
+                "dist_to_pi": dist_pi,
+                "dist_to_po": dist_po,
+                "rarity_score": round(rarity_score, 4),
+                "coar_asymmetry": round(coar, 4),
+                "fanout_to_depth_ratio": round(fanout_todepth, 4),
+                "is_pi": 1 if net in self.primary_inputs else 0,
+                "is_po": 1 if net in self.primary_outputs else 0,
             })
 
         return pd.DataFrame(records)
-    
-
-# Test Tool Class
-class TestTool:
-    # Constructor Method
-    def __init__(self):
-        VerilogFiles = self._load()
-        self.run_detail(VerilogFiles) # *Comment* this Line on Actual Test
-        # self.run(VerilogFiles)    # *Uncomment* this Line on Actual Test
-
-    # Load Method
-    def _load(self):
-        # Local Variables
-        VerilogFolder = Path("VerilogFiles")
-        VerilogList = []
-
-        # Load Verilog into List
-        for file in VerilogFolder.iterdir():
-            VerilogList.append(file)
-
-        return VerilogList
-
-    
-    # Ignore Comments Method
-    def _ignore_c(self, line):
-        inspect_line = line.split()
-
-        # Empty Line
-        if (len(inspect_line) == 0):
-            return False
-
-        # Comment Line
-        if (inspect_line[0].startswith("//")):
-            return False
-
-        return True
-
-    # Run Detail Method
-    def run_detail(self, VerilogFolder):
-        for file in VerilogFolder:
-            current_file = open(file, "r")
-            for raw_line in current_file:
-                if (self._ignore_c(raw_line.strip())):
-                    print(raw_line.strip())
-            sleep(100)
-
-            current_file.close()
-
-        return
-
-    # Run Method
-    def run(self, VerilogFiles):
-        print(f"\033[93mRunning Tests\033[0m\n")
-
-    # String Method
-    def __str__(self):
-        pass
-
-    # Representation Method
-    def __repr__(self):
-        pass
