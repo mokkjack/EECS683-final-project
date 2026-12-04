@@ -4,9 +4,6 @@
 # Python Library       #
 # ==================== #
 
-import os
-import sys  
-import csv
 
 
 # === [Section 02] === #
@@ -14,7 +11,6 @@ import csv
 # ==================== #
 
 from class_tools import FeatureExtractor
-from class_tools import TestTool
 from pathlib import Path
 
 from trojanlist_to_nets import build_net_truth_csv
@@ -26,15 +22,9 @@ from trojan_detection import run_unsupervised_detection
 # ==================== #
 
 # Main Function
-def main(argc, argv):
+def main():
     #Local Variables
     CurrentOperation = "REGULAR"
-
-    # Operation Switching
-    if (argc == 2):
-        if argv[1] == "test":
-            print(f"\033[94mUsing Test Module\033[0m\n")
-            CurrentOperation = "TEST"
 
     # Regular Operation
     base_dir = Path(__file__).resolve().parent
@@ -60,15 +50,12 @@ def main(argc, argv):
             netlist_path=fName,
             truth_csv=truth_csv_path,
             contamination="auto",
+            clock_nets=getattr(extractor, "clock_nets", None),
             features_df = df
         )
         detected_df.to_csv(detected_path, index=False)
         print(f"Saved detections to: {detected_path}")
 
-
-    # Testing Operation
-    if (CurrentOperation == "TEST"):
-        TestTool()
 
     # Exit Program
     print("\033[93mTerminating Program\033[0m")
@@ -76,6 +63,4 @@ def main(argc, argv):
 
 # Start Main on Launch
 if __name__ == "__main__":
-    argc = len(sys.argv)
-    argv = sys.argv
-    main(argc, argv)
+    main()
