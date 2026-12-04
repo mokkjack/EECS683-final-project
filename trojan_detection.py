@@ -16,7 +16,9 @@ FEATURE_COLS = [
     "scoap_co",
     "dist_to_pi",
     "dist_to_po",
-
+    "rarity_score",
+    "coar_asymmetry",
+    "fanout_to_depth_ratio",
 ]
 
 CONSTANT_NETS = {"1'b0", "1'b1", "0", "1"}
@@ -37,7 +39,7 @@ def run_unsupervised_detection(
     netlist_path: Path,
     truth_csv: Path | None = None,
     top_module: str | None = None,
-    contamination: str | float = 0.25,
+    contamination: str | float = 0.45,
     random_state: int = 42,
     model_type: str = "lof",
     clock_nets: set[str] | None = None,

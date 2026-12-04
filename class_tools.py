@@ -325,7 +325,9 @@ class FeatureExtractor:
 
             dist_pi = logic_depth
             dist_po = self.dist_to_primary_output[net]
-
+            rarity_score = math.log2(cc0 + cc1 + 1) * math.log2(co + 1) #checks how rare a signal is in general
+            coar = (co + 1.0) / (cc0 + cc1 + 1.0) #Controllability-to-Observability Asymmetry Ratio the imabalance between how hard a circuit net is to control versus how hard it is to observe
+            fanout_todepth = (fan_out + 1.0) / (logic_depth + 1.0) #a ratio between how many outputs a gate has compared to how deep it is, trojan circuits tend to have a lower val since trojans tend to be a more sequential and have little fanout increasing logic depth and keeping fanout small pulling down the gate.
 
             records.append({
                 'net_name': net,
@@ -337,6 +339,9 @@ class FeatureExtractor:
                 'scoap_co': co,
                 'dist_to_pi': dist_pi,
                 'dist_to_po': dist_po,
+                'rarity_score': round(rarity_score, 4),
+                'coar_asymmetry': round(coar, 4),
+                'fanout_to_depth_ratio': round(fanout_todepth, 4),
 
                 'is_pi': 1 if net in self.primary_inputs else 0,
                 'is_po': 1 if net in self.primary_outputs else 0,
