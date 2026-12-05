@@ -7,18 +7,9 @@ from sklearn.preprocessing import RobustScaler
 
 
 CONTAM = 0.45
-WEIGHT1 = 0.3
-MIN_SCORE = 0.7
+WEIGHT1 = 0.5
+MIN_SCORE = 0.65
 
-class get_methods_test():
-    def __init__(self):
-        pass
-    def getC(self):
-        return CONTAM
-    def getW(self):
-        return WEIGHT1
-    def getM(self):
-        return MIN_SCORE
 
 FEATURE_COLS = [
     "fan_in",
@@ -161,9 +152,9 @@ def run_unsupervised_detection(
 
         df.loc[active_mask, "anomaly_score"] = np.round(combined_scores, 4)
         df.loc[active_mask, "pred_is_trojan"] = pd.Series(fit_pred_final, index=df.index[active_mask], dtype=int)
-        print(f"[{netlist_path.name}] active={int(active_mask.sum())}, "
+        """print(f"[{netlist_path.name}] active={int(active_mask.sum())}, "
       f"fit_pred_1s={int(fit_pred_final.sum())}, "
-      f"df_pred_1s={int(df['pred_is_trojan'].sum())}")
+      f"df_pred_1s={int(df['pred_is_trojan'].sum())}")"""
 
     df["predicted_label"] = np.where(df["pred_is_trojan"] == 1, "Trojan", "normal")
 
