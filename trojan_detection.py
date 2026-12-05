@@ -1,11 +1,24 @@
-import argparse
 from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 from sklearn.neighbors import LocalOutlierFactor
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import RobustScaler
 
+
+CONTAM = 0.45
+WEIGHT1 = 0.3
+MIN_SCORE = 0.7
+
+class get_methods_test():
+    def __init__(self):
+        pass
+    def getC(self):
+        return CONTAM
+    def getW(self):
+        return WEIGHT1
+    def getM(self):
+        return MIN_SCORE
 
 FEATURE_COLS = [
     "fan_in",
@@ -21,8 +34,40 @@ FEATURE_COLS = [
     "fanout_to_depth_ratio",
 ]
 
+SCOAP_COLS = ["scoap_cc0", "scoap_cc1", "scoap_co"]
+LOG1P_COLS = {
+    "scoap_cc0",
+    "scoap_cc1",
+    "scoap_co",
+    "rarity_score",
+    "coar_asymmetry",
+    "fanout_to_depth_ratio",
+}
 CONSTANT_NETS = {"1'b0", "1'b1", "0", "1"}
 
+
+def _scale_features(fit_df: pd.DataFrame) -> np.ndarray:
+    X = fit_df[FEATURE_COLS].replace([np.inf, -np.inf], np.nan).copy()
+
+    for col in SCOAP_COLS:
+        if col in X.columns:
+            X[col] = X[col].where(X[col] < 9999, np.nan)
+
+    X = X.fillna(X.median(numeric_only=True))
+
+    for col in LOG1P_COLS:
+        if col in X.columns:
+            X[col] = np.log1p(np.clip(X[col], a_min=0.0, a_max=None))
+
+    scaled = RobustScaler().fit_transform(X)
+    return np.nan_to_num(scaled, nan=0.0, posinf=0.0, neginf=0.0)
+
+def _rank_normalize(scores: np.ndarray) -> np.ndarray:
+    n = len(scores)
+    if n <= 1:
+        return np.zeros(n, dtype=float)
+    order = np.argsort(np.argsort(scores))
+    return order / float(n - 1)
 
 def normalize_truth_series(series: pd.Series) -> pd.Series:
     def _map_val(v):
@@ -39,9 +84,8 @@ def run_unsupervised_detection(
     netlist_path: Path,
     truth_csv: Path | None = None,
     top_module: str | None = None,
-    contamination: str | float = 0.45,
+    contamination: str | float = CONTAM,
     random_state: int = 42,
-    model_type: str = "lof",
     clock_nets: set[str] | None = None,
     features_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
@@ -56,7 +100,7 @@ def run_unsupervised_detection(
         extractor.top_module = top_module
         df = extractor.extract_features()
         clock_nets = extractor.clock_nets
-
+    df = df.reset_index(drop=True)
     clocks = {c.lower() for c in (clock_nets or set())}
     if "is_clock" in df.columns:
         clocks.update(df.loc[df["is_clock"] == 1, "net_name"].str.lower())
@@ -80,26 +124,46 @@ def run_unsupervised_detection(
 
     fit_df = df[active_mask]
     if len(fit_df) >= 2:
-        X_raw = fit_df[FEATURE_COLS].replace([np.inf, -np.inf], np.nan)
-        X_raw = X_raw.fillna(X_raw.median(numeric_only=True))
-        X_scaled = StandardScaler().fit_transform(X_raw)
+        X_scaled = _scale_features(fit_df)
 
-        if model_type.lower() == "lof":
-            n_neighbors = min(15, len(fit_df) - 1)
-            clf = LocalOutlierFactor(n_neighbors=n_neighbors, contamination=contamination)
-            fit_pred = clf.fit_predict(X_scaled)
-            fit_scores = -clf.negative_outlier_factor_
+        n_neighbors = min(25, len(fit_df) - 1)
+        lof = LocalOutlierFactor(n_neighbors=n_neighbors, contamination=contamination)
+        lof_pred = lof.fit_predict(X_scaled)
+        lof_scores = -lof.negative_outlier_factor_
+
+        iforest = IsolationForest(
+            n_estimators=200,
+            contamination=contamination,
+            random_state=random_state,
+        )
+        if_pred = iforest.fit_predict(X_scaled)
+        if_scores = -iforest.decision_function(X_scaled)
+
+        combined_scores = (WEIGHT1) * _rank_normalize(lof_scores) + (1-WEIGHT1) * _rank_normalize(if_scores)
+
+        # Gentle penalty for structural boundary nets that inflate false positives, if attacker knows this they can avoid our design much easier
+        pi_mask = (fit_df["is_pi"] == 1).to_numpy() if "is_pi" in fit_df.columns else np.zeros(len(fit_df), dtype=bool)
+        high_fanout_mask = (fit_df["fan_out"] >= 5).to_numpy() if "fan_out" in fit_df.columns else np.zeros(len(fit_df), dtype=bool)
+        penalty_mask = pi_mask | high_fanout_mask
+
+        combined_scores = np.where(penalty_mask, combined_scores * 0.5, combined_scores)
+        combined_scores = np.clip(combined_scores, 0.0, None)
+
+        if isinstance(contamination, (int, float)):
+            k_anom = max(1, int(round(float(contamination) * len(fit_df))))
+            top_idx = np.argsort(combined_scores)[-k_anom:]
+            min_score_gate = MIN_SCORE
+            gated_idx = top_idx[combined_scores[top_idx] >= min_score_gate]
+            fit_pred_final = np.zeros(len(fit_df), dtype=int)
+            fit_pred_final[gated_idx] = 1
         else:
-            clf = IsolationForest(
-                n_estimators=200,
-                contamination=contamination,
-                random_state=random_state,
-            )
-            fit_pred = clf.fit_predict(X_scaled)
-            fit_scores = -clf.decision_function(X_scaled)
+            fit_pred_final = ((lof_pred == -1) | (if_pred == -1)).astype(int)
 
-        df.loc[active_mask, "anomaly_score"] = np.round(fit_scores, 4)
-        df.loc[active_mask, "pred_is_trojan"] = (fit_pred == -1).astype(int)
+        df.loc[active_mask, "anomaly_score"] = np.round(combined_scores, 4)
+        df.loc[active_mask, "pred_is_trojan"] = pd.Series(fit_pred_final, index=df.index[active_mask], dtype=int)
+        print(f"[{netlist_path.name}] active={int(active_mask.sum())}, "
+      f"fit_pred_1s={int(fit_pred_final.sum())}, "
+      f"df_pred_1s={int(df['pred_is_trojan'].sum())}")
 
     df["predicted_label"] = np.where(df["pred_is_trojan"] == 1, "Trojan", "normal")
 
@@ -155,9 +219,3 @@ def evaluate_predictions(y_true: np.ndarray, y_pred: np.ndarray, label: str = ""
         "f1": f1,
         "accuracy": accuracy,
     }
-
-
-def parse_contamination(val: str) -> str | float:
-    if val.lower() == "auto":
-        return "auto"
-    return float(val)
