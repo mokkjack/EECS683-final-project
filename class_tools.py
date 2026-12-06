@@ -30,6 +30,7 @@ class FeatureExtractor:
         self.CC1 = {}
         self.CO = {}
         self.depth_from_primary_input = {}
+        self.dist_from_primary_input = {}
         self.dist_to_primary_output = {}
 
         self._parsenetlist()
@@ -84,9 +85,6 @@ class FeatureExtractor:
         content = re.sub(r"//.*?$", "", content, flags=re.MULTILINE)
         content = re.sub(r"/\*.*?\*/", "", content, flags=re.DOTALL)
         top_body = self._extract_top_module_body(content)
-
-        #print("File:", self.filepath, "| Exists:", Path(self.filepath).exists(), "| Chars:", len(content))
-        #print("Top body preview:", repr(top_body[:200]))
 
         normalized_body = re.sub(r"\s+", " ", top_body)
         statements = [s.strip() for s in normalized_body.split(";") if s.strip()]
@@ -292,22 +290,49 @@ class FeatureExtractor:
                         self.CO[in_net] = co_new
                         changed = True
 
-    def _compute_distances(self):
-        sources = self.primary_inputs.union(self.flipflops)
-        sinks = self.primary_outputs
+    def _shortest_hop_distances(
+        self,
+        start_nodes: set[str],
+        target_nodes: set[str],
+        reverse: bool = False,
+    ) -> dict[str, int]:
+        """Computes shortest directed path hop counts from start_nodes (or to sinks if reverse=True)."""
+        distances: dict[str, int] = {}
+        active_starts = [n for n in start_nodes if n in self.graph]
+        active_targets = {n for n in target_nodes if n in self.graph}
+
+        if not active_starts or not active_targets:
+            return {net: -1 for net in self.nets}
+
+        work_graph = self.graph.reverse(copy=False) if reverse else self.graph
+        lengths = nx.multi_source_dijkstra_path_length(work_graph, active_starts, weight=None)
 
         for net in self.nets:
-            min_pi_dist = float("inf")
-            for src in sources:
-                if src in self.graph and net in self.graph and nx.has_path(self.graph, src, net):
-                    min_pi_dist = min(min_pi_dist, nx.shortest_path_length(self.graph, src, net))
-            self.depth_from_primary_input[net] = min_pi_dist if min_pi_dist != float("inf") else -1
+            if net not in self.graph or net not in lengths:
+                distances[net] = -1
+                continue
 
-            min_po_dist = float("inf")
-            for snk in sinks:
-                if net in self.graph and snk in self.graph and nx.has_path(self.graph, net, snk):
-                    min_po_dist = min(min_po_dist, nx.shortest_path_length(self.graph, net, snk))
-            self.dist_to_primary_output[net] = min_po_dist if min_po_dist != float("inf") else -1
+            if reverse:
+                distances[net] = lengths[net]
+            else:
+                reachable = any(
+                    nx.has_path(self.graph, net, snk) for snk in active_targets
+                )
+                distances[net] = lengths[net] if reachable else -1
+
+        return distances
+
+    def _compute_distances(self):
+        comb_sources = self.primary_inputs.union(self.flipflops)
+        self.depth_from_primary_input = self._shortest_hop_distances(
+            comb_sources, self.primary_outputs, reverse=False
+        )
+        self.dist_from_primary_input = self._shortest_hop_distances(
+            self.primary_inputs, self.primary_outputs, reverse=False
+        )
+        self.dist_to_primary_output = self._shortest_hop_distances(
+            self.primary_outputs, self.primary_outputs, reverse=True
+        )
 
     def extract_features(self):
         """Extracts 12 features (plus PI/PO flags) per net into a pandas DataFrame."""
@@ -317,7 +342,7 @@ class FeatureExtractor:
         for net in sorted(self.nets):
             fan_in = self.graph.in_degree(net)
             fan_out = self.graph.out_degree(net)
-            logic_depth = self.depth_from_primary_input[net]
+            logic_depth = self.depth_from_primary_input.get(net, -1)
 
             raw_cc0 = self.CC0.get(net, 1)
             raw_cc1 = self.CC1.get(net, 1)
@@ -327,8 +352,8 @@ class FeatureExtractor:
             cc1 = sentinel if math.isinf(raw_cc1) else raw_cc1
             co = sentinel if math.isinf(raw_co) else raw_co
 
-            dist_pi = logic_depth
-            dist_po = self.dist_to_primary_output[net]
+            dist_pi = self.dist_from_primary_input.get(net, -1)
+            dist_po = self.dist_to_primary_output.get(net, -1)
             depth_denom = max(logic_depth, 0) + 1.0
             rarity_score = math.log2(cc0 + cc1 + 1) * math.log2(co + 1)
             coar = (co + 1.0) / (cc0 + cc1 + 1.0)
