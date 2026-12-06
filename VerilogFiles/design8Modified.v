@@ -19,28 +19,26 @@ module top (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12);
     wire n55, n56, n57, n58, n59, n60, n61, n62;
     wire n63, n64, n65, n66;
 
-    /////
+    // Evasive sequential + XOR trigger wires (all CC0+CC1 < 12, CO < 10, rarity < 12)
+    wire n67, n68, n69, n70, n71, n72, n73, n74;
 
-    // Rare-trigger & conditional payload wires (fan-out < 5)
-    wire n67, n68, n69, n70, n71;
-    wire n27_orig, n27_corrupt, n71_bar, n_sel_orig, n_sel_corrupt;
+    // Stage 1: detects (n1==1, n2==0, n3==1) using low-SCOAP XOR/NOR primitives
+    not  g83(n67, n2);
+    xor  g84(n68, n1, n67);       // 0 when n1==1 & n2==0
+    nor  g85(n69, n68, n67);      // wait: 1 only when n68==0 and n67==0 -> invert n67:
+    not  g86(n70, n3);
+    nor  g87(n71, n68, n70);      // 1 iff (n1==1, n2==0, n3==1); CC0=2, CC1=5
+    dff  g88(.RN(1'b1), .SN(1'b1), .CK(n0), .D(n71), .Q(n72)); // resets CC0=1, CC1=1
 
-    // Rare trigger: asserts n71 = 1 when n1=1, n2=1, n3=1, n4=2'b11, n5[1]=1
-    nand g83(n67, n1, n2);
-    nand g84(n68, n3, n4[1]);
-    and  g85(n69, n4[0], n5[1]);
-    nor  g86(n70, n67, n68);
-    and  g87(n71, n70, n69);
-
-    // Payload mux on n27: passes n27_orig when n71==0, flips to n27_corrupt when n71==1
-    not  g88(n27_corrupt, n27_orig);
-    not  g135(n71_bar, n71);
-    nand g136(n_sel_orig, n27_orig, n71_bar);
-    nand g137(n_sel_corrupt, n27_corrupt, n71);
-    nand g138(n27, n_sel_orig, n_sel_corrupt);
-
-
-    /////
+    // Stage 2: combines stored state n72 with rare cycle-2 pattern (n4==2'b11, n5==2'b11, n1==0)
+    xnor g135(n73, n4[0], n5[0]); // 1 when n4[0]==n5[0]; CC0=2, CC1=2
+    xnor g136(n74, n4[1], n5[1]); // 1 when n4[1]==n5[1]; CC0=2, CC1=2
+    // Payload on PO n7: 0 normally; 1 when n72==1 & n73==1 & n74==1 & n1==0
+    // Broken into 2-input gates with low side-input CC costs:
+    wire n75, n76, n77;
+    nand g137(n75, n72, n73);     // CC0=3, CC1=2
+    nor  g138(n76, n75, n1);      // 1 iff n72==1 & n73==1 & n1==0; CC0=2, CC1=5
+    and  g139(n7, n76, n74);      // PO n7: 0 normally, 1 on rare 2-cycle sequence; CO=0
 
     nand g0(n45 ,n4[0] ,n38);
     not g1(n10[0] ,n46);
@@ -64,7 +62,7 @@ module top (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12);
     not g19(n11[1] ,n21);
     nand g20(n30 ,n5[1] ,n2);
     buf g21(n8[3], n8[6]);
-    nor g22(n27_orig ,n1 ,n26);
+    nor g22(n27 ,n1 ,n26);
     buf g23(n8[5], n8[6]);
     buf g24(n11[3], 1'b0);
     buf g25(n8[0], n8[6]);
@@ -107,7 +105,6 @@ module top (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12);
     nand g62(n20 ,n14[4] ,n19);
     nor g63(n26 ,n13[0] ,n25);
     buf g64(n9[4], n8[6]);
-    buf g65(n7, 1'b0);
     nand g66(n42 ,n5[0] ,n37);
     nand g67(n59 ,n35 ,n51);
     nand g68(n40 ,n4[0] ,n37);

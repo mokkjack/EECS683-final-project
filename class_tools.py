@@ -161,6 +161,7 @@ class FeatureExtractor:
                     d = port_map.get("D", "")
                     if ck and re.fullmatch(r"(?:ck|clk|clock)", ck, re.IGNORECASE):
                         self.clock_nets.add(ck)
+                        self.primary_inputs.discard(ck)
                     if q and d:
                         q_nets = self._expand_net_names(q, vec_bounds)
                         d_nets = self._expand_net_names(d, vec_bounds)
