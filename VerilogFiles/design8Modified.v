@@ -23,19 +23,19 @@ module top (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12);
 
     // Rare-trigger & conditional payload wires (fan-out < 5)
     wire n67, n68, n69, n70, n71;
-    wire n27_corrupt, n71_bar, n_sel_orig, n_sel_corrupt;
+    wire n27_orig, n27_corrupt, n71_bar, n_sel_orig, n_sel_corrupt;
 
     // Rare trigger: asserts n71 = 1 when n1=1, n2=1, n3=1, n4=2'b11, n5[1]=1
     nand g83(n67, n1, n2);
     nand g84(n68, n3, n4[1]);
-    nand g85(n69, n4[0], n5[1]);
+    and  g85(n69, n4[0], n5[1]);
     nor  g86(n70, n67, n68);
     and  g87(n71, n70, n69);
 
     // Payload mux on n27: passes n27_orig when n71==0, flips to n27_corrupt when n71==1
-    not  g88(n27_corrupt, n27);
+    not  g88(n27_corrupt, n27_orig);
     not  g135(n71_bar, n71);
-    nand g136(n_sel_orig, n27, n71_bar);
+    nand g136(n_sel_orig, n27_orig, n71_bar);
     nand g137(n_sel_corrupt, n27_corrupt, n71);
     nand g138(n27, n_sel_orig, n_sel_corrupt);
 
@@ -64,7 +64,7 @@ module top (n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12);
     not g19(n11[1] ,n21);
     nand g20(n30 ,n5[1] ,n2);
     buf g21(n8[3], n8[6]);
-    nor g22(n27 ,n1 ,n26);
+    nor g22(n27_orig ,n1 ,n26);
     buf g23(n8[5], n8[6]);
     buf g24(n11[3], 1'b0);
     buf g25(n8[0], n8[6]);
