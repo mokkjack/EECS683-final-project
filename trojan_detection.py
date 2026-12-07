@@ -8,7 +8,7 @@ from sklearn.preprocessing import RobustScaler
 
 CONTAM = 0.45
 WEIGHT1 = 0.5
-MIN_SCORE = 0.65
+MIN_SCORE = 0.6
 
 
 FEATURE_COLS = [
