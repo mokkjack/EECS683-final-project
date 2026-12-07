@@ -1,12 +1,12 @@
 +-------------------------------------------+
-| Program Guide                             |
+| EECS 683 Final Project (Project 1)        |
+| Phoenix Brehm, Evan Zhuo, Matthew Nash    |
+| Ethan Gao, Jack Morice                    |
 +-------------------------------------------+
-
-Scuffed Instructions
 
 - Run feature_extraction_tool.py for standard operation.
   (Use "python feature_extraction_tool.py test" to see all Verilog Files {no input}).
 
 - When prompted with "Name of file:", enter a file from VerilogFiles folder with dot extension (ex. design8.v).
-
-- Program will run
+- 
+- Program will return output metrics in terminal after running.
